@@ -74,6 +74,8 @@ cell; 140 MB, 16 MB compressed) are attached to the GitHub release rather than
 committed: `agents-on-guren-streams-2026-08-18.tar.zst`, unpack into the repo
 root.
 
+The [verification baseline](harness/verification/README.md) compares Guren’s gate, plan verification and PR evidence with the hidden tests on three reference/mutation pairs.
+
 ## The application under test
 
 A separate repository, [`agents-on-guren-app`](https://github.com/gurenjs/agents-on-guren-app):
