@@ -61,3 +61,117 @@ reference case to pass. On the mutation exactly the case named in the runner
 must fail. An unexpected exit, missing report or broken oracle stops the run.
 Each output directory contains the full CLI reports, stderr, test log and JUnit
 XML. The checked-in baseline contains the compact verdicts from all six cells.
+
+## A sweep of one-token mutations
+
+The three pairs above were chosen by hand. `sweep.py` makes the changed
+versions mechanically, so the same set can be measured again after Guren
+changes. It reads the lines each reference patch adds under `app/` and `src/`
+and changes one token at a time: a number by one, a comparison, an equality, a
+sort direction, the operands of a subtraction, a boolean, `&&` and `||`, a
+leading `!`. Every candidate is measured (45 across the three tasks).
+
+Each task is prepared once, as `run.py` prepares a cell. Each version is then
+committed on top of the reference and read by `gate` and by the targeted
+`plan:verify` step. The hidden suite is copied in only after both have run. A
+version counts when the hidden suite fails on it. A version the hidden suite
+passes is left out, since nothing here can tell whether it is wrong.
+
+| Feature | Versions | Fail the typecheck | Hidden suite passes | Hidden suite fails | Gate reads it differently | Plan step reads it differently |
+| --- | --- | --- | --- | --- | --- | --- |
+| Post tags | 25 | 2 | 15 | 8 | 0 | 0 |
+| Comments | 16 | 1 | 5 | 10 | 0 | 0 |
+| Scheduled posts | 4 | 1 | 2 | 1 | 0 | 0 |
+| Total | 45 | 4 | 22 | 19 | 0 | 0 |
+
+Neither check separates any of the 19 versions from its reference. The reason
+is the one the table at the top shows. The reference patches add no tests, so
+the gate's test stage runs the two test files of the baseline application, and
+the plan step of the first two tasks fails on the reference for the same
+missing acceptance cases. The third task's step runs code generation and the
+typecheck. The sweep therefore measures an implementation that ships without
+the plan's tests. It is the number to compare against once the references
+carry them.
+
+Three checks guard the sweep itself. Each hand-made mutation above must appear
+exactly once among the candidates and fail exactly its one hidden case. The
+reference is measured first and again last, and the two readings must be
+equal (`referenceStable`). Two full runs gave the same verdict for all 45
+versions.
+
+What the sweep does not show:
+
+- A version changes a file that the targeted step may not own. The runner
+  judges one step per task, the one `run.py` names.
+- 22 versions pass the hidden suite. Some change nothing a caller can observe
+  and some are limits the suite checks from one side only. They are not
+  counted for or against Guren.
+- The operators are textual. A change of meaning that needs more than one
+  token (a dropped `authorize()` call, a missing scope) is not generated.
+- `change:evidence` is not run, since both sides of every pair above read the
+  same lane and holds.
+
+```sh
+python3 harness/verification/sweep.py ../agents-on-guren-app ./sweep-run --jobs 3
+diff -u harness/verification/sweep-baseline.json ./sweep-run/summary.json
+```
+
+A full run takes three to four minutes with three tasks at once. `--list`
+prints the versions and measures nothing.
+
+## The same sweep with the plan's tests
+
+`--plan-tests` adds `tasks/<task>/plan-tests/` to the reference before it is
+committed, and judges every step of the plan where the first sweep judged
+one. The tests are one case per behaviour of the approved plan (8, 14 and
+13), titled with its id and requesting its route through a `TestApp`. Each
+asserts what the behaviour's `expect` states and nothing else: the status,
+the redirect, the page an Inertia response names, the keys of the validation
+errors, the database rows. That is the form the plan scaffold of the pinned
+CLI writes. What only a description says ("oldest first") is not asserted, so
+the result is what the plan's structured expectations catch, whoever writes
+the tests. A step reads a version differently when its outcome, a command's
+status or the state of one of its acceptance ids differs from the reference.
+
+| Feature | Hidden suite fails | Gate, no plan tests | Any step, no plan tests | Gate, plan tests | Any step, plan tests |
+| --- | --- | --- | --- | --- | --- |
+| Post tags | 8 | 0 | 0 | not comparable | 5 |
+| Comments | 10 | 0 | 0 | 6 | 6 |
+| Scheduled posts | 1 | 0 | 0 | 0 | 0 |
+| Total | 19 | 0 | 0 | 6 | 11 |
+
+The post-tags reference fails one of its own plan's cases. `AC-post-tags-5`
+expects a validation error under `tags`, and the reference answers `tags.0`,
+since its length rule sits on the array's elements. The case is kept as the
+scaffold would write it. The gate's test stage therefore fails on that
+reference and on every version of it, which is why its gate column is not
+comparable, and the steps are compared by acceptance id.
+
+The eight versions no step separates:
+
+| Version | Why no case fails |
+| --- | --- |
+| Comments in the reverse order | `expect.inertia` names the page and says nothing of what it is handed |
+| Hidden after `<=` three reports, and the threshold at 2 and at 4 (three versions) | The same: which comments the page lists is not in `expect` |
+| The command's order reversed | No behaviour can name a console command |
+| Tags left on a post after an edit removes them | `AC-post-tags-2` expects a status only; a `database.missing` row could have said it |
+| Tag names of at most 29 characters | The plan has a case for 31 characters and none for 30 |
+| Tag names of at most 31 characters | `AC-post-tags-5` would fail on its status, and already fails on the reference |
+
+Five more versions pass the hidden suite and are separated by a step. Three
+fail a validation case (a comment of no characters accepted, one of 2001
+accepted, one-character tags dropped). Two tighten a bound of the comment
+validator (at least 2 characters, at most 1999), which no case fails:
+`plan:verify` reads the validator's rule against the planned one and leaves
+the step `incomplete`. It reads a tighter bound as a difference and a looser
+one as unknown, so the two looser versions are caught by their cases alone.
+
+The plan's tests were written by one agent per task, given the plan and the
+application with the reference applied, and neither the hidden suite nor the
+list of versions. Nothing enforces that. Two full runs gave the same verdict
+for all 45 versions.
+
+```sh
+python3 harness/verification/sweep.py ../agents-on-guren-app ./sweep-plan-run --jobs 3 --plan-tests
+diff -u harness/verification/sweep-plan-tests.json ./sweep-plan-run/summary.json
+```
