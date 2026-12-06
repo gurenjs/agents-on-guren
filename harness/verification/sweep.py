@@ -134,12 +134,16 @@ def call(cwd, *args, timeout):
         out, err = process.communicate(timeout=timeout)
         return process.returncode, out, err
     except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         try:
             out, err = process.communicate(timeout=30)
         except subprocess.TimeoutExpired:
-            # A descendant that left the group still holds a pipe open; its output is not waited for.
-            out, err = "", ""
+            # A descendant that left the group still holds a pipe open and may write to the next version.
+            process.wait()
+            raise RuntimeError(f"a process outlived its group after {' '.join(args)} timed out in {cwd}")
         return None, out, err
 
 
@@ -213,30 +217,45 @@ def measure(app, task, head, mutant, logs, whole=False, data=None):
             return None
 
     gate = report("gate", "gate")
-    if gate is None:
+    if not isinstance(gate, dict) or not isinstance(gate.get("stages"), list):
         return broken("the gate report could not be read")
-    row["gate"] = {s["name"]: s["status"] for s in gate["stages"]}
-    row["gateOK"] = bool(gate["ok"])
-    if mutant and "fail" in (row["gate"].get("codegen"), row["gate"].get("typecheck")):
+    stages = {s.get("name"): s for s in gate["stages"]}
+    row["gate"] = {name: s.get("status") for name, s in stages.items()}
+    row["gateOK"] = bool(gate.get("ok"))
+    if mutant and row["gate"].get("codegen") == "fail":
         return {**row, "class": "invalid"}
-    if mutant and row["gate"].get("typecheck") != "pass":
+    if row["gate"].get("typecheck") == "fail" and mutant:
+        # The gate also fails the stage when the compiler could not be started; only a compiler error makes a version invalid.
+        if any("error TS" in str(f) for f in stages["typecheck"].get("findings", [])):
+            return {**row, "class": "invalid"}
+        return broken("the gate's typecheck failed without a compiler error")
+    if row["gate"].get("typecheck") != "pass":
         return broken("the gate did not run the typecheck")
 
     target = [] if whole else ["--step", case.step]
-    # plan:verify allows each command its own ten minutes, so a whole plan gets more than one.
+    # plan:verify allows each command its own ten minutes, so even one step can need more than ten.
     plan = report("plan", "plan:verify", f"docs/plans/{task}/plan.json", *target, "--ci",
-                  timeout=1800 if whole else 600)
-    if plan is None:
+                  timeout=1800)
+    if not isinstance(plan, dict):
         return broken("the plan:verify report could not be read")
-    records = [s["record"] for s in plan["steps"] if s["stepId"] == case.step]
+    try:
+        steps = {s["stepId"]: s["record"] for s in plan["steps"]}
+        rows = {name: step_row(record) for name, record in steps.items()}
+    except (KeyError, TypeError):
+        return broken("the plan:verify report could not be read")
+    if len(steps) != len(plan["steps"]) or case.step not in steps:
+        return broken("the plan:verify report holds no single record of the targeted step")
+    read = rows if whole else {case.step: rows[case.step]}
+    # plan:verify reports a command it could not run (a timeout, a missing tool) as blocked, inside a valid report.
+    if any("blocked" in (r["outcome"], *r["checks"].values()) for r in read.values()):
+        return broken("plan:verify could not run a command")
     if whole:
-        row["steps"] = {s["stepId"]: step_row(s["record"]) for s in plan["steps"]}
-    elif records:
-        row["planOutcome"] = records[0]["outcome"]
-        row["stepChecks"] = {c["command"]: c["status"] for c in records[0]["commands"]}
-        row["pendingAcceptance"] = [a["id"] for a in records[0].get("acceptance", []) if a["status"] == "pending"]
+        row["steps"] = rows
     else:
-        return broken("the plan:verify report holds no record of the targeted step")
+        record = steps[case.step]
+        row["planOutcome"] = record["outcome"]
+        row["stepChecks"] = rows[case.step]["checks"]
+        row["pendingAcceptance"] = [a for a, status in rows[case.step]["acceptance"].items() if status == "pending"]
 
     hidden = app / "tests/hidden"
     hidden.mkdir()
@@ -249,15 +268,19 @@ def measure(app, task, head, mutant, logs, whole=False, data=None):
     (logs / "hidden.log").write_text(out + err)
     try:
         tests = ET.parse(xml).findall(".//testcase") if code is not None and xml.exists() else []
-    except ET.ParseError:
+    except (ET.ParseError, OSError):
         tests = []
-    failed = [t.attrib["name"] for t in tests if t.find("failure") is not None or t.find("error") is not None]
+    failures = [f for t in tests for f in (*t.findall("failure"), *t.findall("error"))]
+    failed = [t.get("name", "") for t in tests if t.find("failure") is not None or t.find("error") is not None]
     skipped = any(t.find("skipped") is not None for t in tests)
     row["hiddenFailed"] = failed
     row["hiddenComplete"] = len(tests) == case.test_count and code in (0, 1) and not skipped
     # A suite that hung, crashed, skipped or lost cases judges nothing, and neither does a report its exit code contradicts.
     if not row["hiddenComplete"] or (code == 0) == bool(failed):
         return broken("the hidden suite did not finish, or its report and its exit code disagree")
+    # Bun reports a case or hook that ran out of time as a failure, and an error between tests only on its output.
+    if any("Timeout" in f.get("type", "") for f in failures) or "between tests" in out + err:
+        return broken("the hidden suite timed out in a case, or failed between tests")
     return {**row, "class": "killed" if failed else "undetermined"}
 
 
@@ -289,6 +312,10 @@ def sweep(source, task, limit, output, plan_tests):
             row = measure(app, task, head, mutant, output / task / f"{index:02d}", plan_tests, data)
             entry = {k: v for k, v in mutant.items() if k != "source"}
             judged = row["class"] in ("undetermined", "killed")
+            if judged and (row["gate"].keys() != reference["gate"].keys()
+                           or row.get("steps", {}).keys() != reference.get("steps", {}).keys()):
+                row = {**row, "class": "broken", "broken": "the reports name other stages or steps than the reference's"}
+                judged = False
             by = separated(row, reference) if judged else []
             # A variant the checks read as they read the reference repeats nothing of the reference's row.
             same = judged and not by

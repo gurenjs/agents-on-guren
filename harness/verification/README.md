@@ -97,15 +97,28 @@ carry them.
 Three checks stop a run that has gone wrong. Each hand-made mutation above
 must appear exactly once among the candidates, and it must fail exactly its
 one hidden case. The reference is measured first and again last, and the two
-readings must be equal (`referenceStable`).
+readings must be equal (`referenceStable`). A failed check writes no
+`summary.json`, though tasks running beside it in other jobs finish first.
+A process that outlives its group after a timeout also stops the run, since
+it could write to the next version.
 
 A version that cannot be judged is `broken`, with the reason, and is counted
-neither as failing nor as read differently: code generation that times out, a
-`gate` or `plan:verify` report that cannot be read, a gate that did not run
-the typecheck, and a hidden suite that timed out, crashed, skipped or lost
-cases, or whose report and exit code disagree. The application's database is
-restored before each version, since it is git-ignored and a reset leaves it.
-Both checked-in summaries count 0 broken versions.
+neither as failing nor as read differently:
+
+- code generation that times out
+- a `gate` or `plan:verify` report that cannot be read, holds no record of
+  the targeted step, or names other stages or steps than the reference's
+- a typecheck the gate did not run, or failed without a compiler error
+- a `plan:verify` command reported `blocked` (a timeout or a missing tool)
+- a hidden suite that timed out, crashed, skipped or lost cases, failed a case
+  on Bun's timeout or between tests, or whose report and exit code disagree
+
+A version is `invalid` only when the gate's code generation fails or its
+typecheck reports a compiler error. The reference must pass the typecheck too.
+The application's database is restored before each version, since it is
+git-ignored and a reset leaves it. Both checked-in summaries count 0 broken
+versions, and replaying these rules over the logs of the last two runs gives
+the same verdict for every version.
 
 Four full runs gave the same verdict for all 45 versions.
 
