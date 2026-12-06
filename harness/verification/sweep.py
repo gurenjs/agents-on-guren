@@ -135,7 +135,11 @@ def call(cwd, *args, timeout):
         return process.returncode, out, err
     except subprocess.TimeoutExpired:
         os.killpg(process.pid, signal.SIGKILL)
-        out, err = process.communicate()
+        try:
+            out, err = process.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            # A descendant that left the group still holds a pipe open; its output is not waited for.
+            out, err = "", ""
         return None, out, err
 
 
@@ -170,22 +174,37 @@ def step_row(record):
             "acceptance": {a["id"]: a["status"] for a in record.get("acceptance", [])}}
 
 
-def measure(app, task, head, mutant, logs, whole=False):
-    """One variant from the reference commit: Guren's checks first, the hidden suite after."""
+def measure(app, task, head, mutant, logs, whole=False, data=None):
+    """One variant from the reference commit: Guren's checks first, the hidden suite after.
+
+    A run that cannot be judged (a timeout, a report that will not read, a hidden suite that lost
+    cases) is `broken`, with the reason, and is counted neither as failing nor as separated.
+    """
     case, fixture, cli = CASES[task], ROOT / "tasks" / task, ["bun", "node_modules/.bin/guren"]
     logs.mkdir(parents=True)
     run(app, "git", "reset", "-q", "--hard", head)
+    run(app, "git", "clean", "-fdq")
     shutil.rmtree(app / "tests/hidden", ignore_errors=True)
     for state in (app / ".guren/plans").glob("*.state.json"):
         state.unlink()
+    if data:
+        # The database is git-ignored, so a reset leaves the rows an interrupted variant wrote.
+        shutil.rmtree(app / "data", ignore_errors=True)
+        shutil.copytree(data, app / "data")
     row = {}
+
+    def broken(reason):
+        return {**row, "class": "broken", "broken": reason}
+
     if mutant:
         (app / mutant["file"]).write_text(mutant["source"])
-        call(app, "bun", "run", "codegen", timeout=300)
+        # A codegen that fails is left to the gate's own codegen stage, which reports it.
+        if call(app, "bun", "run", "codegen", timeout=300)[0] is None:
+            return broken("codegen timed out")
         commit(app, f"{case.step}\n\n{case.other_step}")
 
-    def report(label, *args):
-        code, out, err = call(app, *cli, *args, "--json", timeout=600)
+    def report(label, *args, timeout=600):
+        code, out, err = call(app, *cli, *args, "--json", timeout=timeout)
         (logs / (label + ".json")).write_text(out)
         (logs / (label + ".stderr")).write_text(err)
         try:
@@ -194,22 +213,30 @@ def measure(app, task, head, mutant, logs, whole=False):
             return None
 
     gate = report("gate", "gate")
-    row["gate"] = {s["name"]: s["status"] for s in gate["stages"]} if gate else "unreadable"
-    row["gateOK"] = bool(gate and gate["ok"])
-    if mutant and gate and row["gate"].get("typecheck") != "pass":
+    if gate is None:
+        return broken("the gate report could not be read")
+    row["gate"] = {s["name"]: s["status"] for s in gate["stages"]}
+    row["gateOK"] = bool(gate["ok"])
+    if mutant and "fail" in (row["gate"].get("codegen"), row["gate"].get("typecheck")):
         return {**row, "class": "invalid"}
+    if mutant and row["gate"].get("typecheck") != "pass":
+        return broken("the gate did not run the typecheck")
 
     target = [] if whole else ["--step", case.step]
-    plan = report("plan", "plan:verify", f"docs/plans/{task}/plan.json", *target, "--ci")
-    records = [s["record"] for s in plan["steps"] if s["stepId"] == case.step] if plan else []
+    # plan:verify allows each command its own ten minutes, so a whole plan gets more than one.
+    plan = report("plan", "plan:verify", f"docs/plans/{task}/plan.json", *target, "--ci",
+                  timeout=1800 if whole else 600)
+    if plan is None:
+        return broken("the plan:verify report could not be read")
+    records = [s["record"] for s in plan["steps"] if s["stepId"] == case.step]
     if whole:
-        row["steps"] = {s["stepId"]: step_row(s["record"]) for s in plan["steps"]} if plan else "unreadable"
+        row["steps"] = {s["stepId"]: step_row(s["record"]) for s in plan["steps"]}
     elif records:
         row["planOutcome"] = records[0]["outcome"]
         row["stepChecks"] = {c["command"]: c["status"] for c in records[0]["commands"]}
         row["pendingAcceptance"] = [a["id"] for a in records[0].get("acceptance", []) if a["status"] == "pending"]
     else:
-        row["planOutcome"] = "unreadable"
+        return broken("the plan:verify report holds no record of the targeted step")
 
     hidden = app / "tests/hidden"
     hidden.mkdir()
@@ -220,21 +247,25 @@ def measure(app, task, head, mutant, logs, whole=False):
     code, out, err = call(app, "bun", "test", "tests/hidden/", "--reporter=junit",
                           "--reporter-outfile", str(xml), timeout=300)
     (logs / "hidden.log").write_text(out + err)
-    tests = ET.parse(xml).findall(".//testcase") if code is not None and xml.exists() else []
-    row["hiddenFailed"] = [t.attrib["name"] for t in tests if t.find("failure") is not None]
-    # A suite that hung, crashed or lost cases did not pass, whatever its report holds.
-    row["hiddenComplete"] = len(tests) == case.test_count and code in (0, 1)
-    passed = row["hiddenComplete"] and code == 0 and not row["hiddenFailed"]
-    return {**row, "class": "undetermined" if passed else "killed"}
+    try:
+        tests = ET.parse(xml).findall(".//testcase") if code is not None and xml.exists() else []
+    except ET.ParseError:
+        tests = []
+    failed = [t.attrib["name"] for t in tests if t.find("failure") is not None or t.find("error") is not None]
+    skipped = any(t.find("skipped") is not None for t in tests)
+    row["hiddenFailed"] = failed
+    row["hiddenComplete"] = len(tests) == case.test_count and code in (0, 1) and not skipped
+    # A suite that hung, crashed, skipped or lost cases judges nothing, and neither does a report its exit code contradicts.
+    if not row["hiddenComplete"] or (code == 0) == bool(failed):
+        return broken("the hidden suite did not finish, or its report and its exit code disagree")
+    return {**row, "class": "killed" if failed else "undetermined"}
 
 
 def separated(row, reference):
     """Which of Guren's checks read this variant differently from the reference."""
-    by = [f"gate:{name}" for name, status in reference["gate"].items()
-          if row["gate"] == "unreadable" or row["gate"].get(name) != status]
+    by = [f"gate:{name}" for name, status in reference["gate"].items() if row["gate"].get(name) != status]
     if "steps" in reference:
-        steps = row["steps"] if isinstance(row["steps"], dict) else {}
-        by += [f"step:{name}" for name, record in reference["steps"].items() if steps.get(name) != record]
+        by += [f"step:{name}" for name, record in reference["steps"].items() if row["steps"].get(name) != record]
     elif any(row.get(key) != reference.get(key) for key in ("planOutcome", "stepChecks", "pendingAcceptance")):
         by.append("step")
     return by
@@ -246,23 +277,29 @@ def sweep(source, task, limit, output, plan_tests):
         head = prepare(app, source, task, plan_tests)
         candidates = mutants_of(app, task)
         chosen = select(candidates, limit)
-        reference = measure(app, task, head, None, output / task / "reference", plan_tests)
+        data = Path(tmp) / "data" if (app / "data").exists() else None
+        if data:
+            shutil.copytree(app / "data", data)
+        reference = measure(app, task, head, None, output / task / "reference", plan_tests, data)
         # With the plan's tests added, a reference may already fail one of them; that is part of the reading.
         if reference["class"] != "undetermined" or not (reference["gateOK"] or plan_tests):
             raise RuntimeError(f"{task}: the reference does not pass its own oracle: {output / task}")
         rows = []
         for index, mutant in enumerate(chosen):
-            row = measure(app, task, head, mutant, output / task / f"{index:02d}", plan_tests)
+            row = measure(app, task, head, mutant, output / task / f"{index:02d}", plan_tests, data)
             entry = {k: v for k, v in mutant.items() if k != "source"}
-            by = [] if row["class"] == "invalid" else separated(row, reference)
+            judged = row["class"] in ("undetermined", "killed")
+            by = separated(row, reference) if judged else []
             # A variant the checks read as they read the reference repeats nothing of the reference's row.
-            same = row["class"] != "invalid" and not by
+            same = judged and not by
             entry.update({k: row[k] for k in ("class", "hiddenFailed", "hiddenComplete")} if same else row,
                          separatedBy=by)
             rows.append(entry)
             print(f"{task} {index + 1}/{len(chosen)} {entry['id']} {entry['class']} {entry['separatedBy']}", flush=True)
             (output / task / "mutants.json").write_text(json.dumps(rows, indent=2) + "\n")
-        again = measure(app, task, head, None, output / task / "reference-again", plan_tests)
+        again = measure(app, task, head, None, output / task / "reference-again", plan_tests, data)
+    if again != reference:
+        raise RuntimeError(f"{task}: the reference read differently at the end of the run: {output / task}")
     known, = [r for r in rows if r["known"]]
     if known["class"] != "killed" or known["hiddenFailed"] != [CASES[task].oracle]:
         raise RuntimeError(f"{task}: the hand-made mutation no longer fails its one hidden case: {output / task}")
@@ -270,6 +307,7 @@ def sweep(source, task, limit, output, plan_tests):
     return {"task": task, "step": CASES[task].step, "candidates": len(candidates), "measured": len(rows),
             "referenceStable": again == reference, "reference": reference,
             "counts": {"invalid": sum(r["class"] == "invalid" for r in rows),
+                       "broken": sum(r["class"] == "broken" for r in rows),
                        "undetermined": sum(r["class"] == "undetermined" for r in rows),
                        "killedByHidden": len(killed),
                        "separatedByGate": sum(any(s.startswith("gate:") for s in r["separatedBy"]) for r in killed),

@@ -94,12 +94,20 @@ typecheck. The sweep therefore measures an implementation that ships without
 the plan's tests. It is the number to compare against once the references
 carry them.
 
-Two checks stop a run that has gone wrong. Each hand-made mutation above must
-appear exactly once among the candidates, and it must fail exactly its one
-hidden case. The reference is also measured first and again last, and the
-summary records whether the two readings are equal (`referenceStable`). That
-one is recorded and does not stop the run; it is true in both checked-in
-summaries. Two full runs gave the same verdict for all 45 versions.
+Three checks stop a run that has gone wrong. Each hand-made mutation above
+must appear exactly once among the candidates, and it must fail exactly its
+one hidden case. The reference is measured first and again last, and the two
+readings must be equal (`referenceStable`).
+
+A version that cannot be judged is `broken`, with the reason, and is counted
+neither as failing nor as read differently: code generation that times out, a
+`gate` or `plan:verify` report that cannot be read, a gate that did not run
+the typecheck, and a hidden suite that timed out, crashed, skipped or lost
+cases, or whose report and exit code disagree. The application's database is
+restored before each version, since it is git-ignored and a reset leaves it.
+Both checked-in summaries count 0 broken versions.
+
+Four full runs gave the same verdict for all 45 versions.
 
 What the sweep does not show:
 
@@ -113,12 +121,11 @@ What the sweep does not show:
 - The operators read one line at a time and leave string literals alone, the
   sort direction aside. The comparison a query passes as `'<='` is therefore
   not changed, and neither is code inside the `${}` of a template literal.
-- A run that breaks is not kept apart from a verdict. A hidden suite that
-  times out or loses cases is recorded as failing, with `hiddenComplete`
-  false on its row, and a gate or plan report that cannot be read counts as
-  a difference. Neither happens in the checked-in summaries: every judged
-  version has a complete hidden report, at least one failing case where it
-  is counted as failing, and readable reports.
+- The targeted step is compared by its outcome, its commands' statuses and
+  its pending acceptance ids. A case that goes from passing to failing while
+  all three stay the same would not be seen. With no plan tests every case
+  is pending, so this cannot happen in the first sweep, and the second sweep
+  compares every acceptance id.
 - `change:evidence` is not run, since both sides of every pair above read the
   same lane and holds.
 
@@ -184,7 +191,7 @@ one as unknown, so the two looser versions are caught by their cases alone.
 
 The plan's tests were written by one agent per task, given the plan and the
 application with the reference applied, and neither the hidden suite nor the
-list of versions. Nothing enforces that. Two full runs gave the same verdict
+list of versions. Nothing enforces that. Three full runs gave the same verdict
 for all 45 versions.
 
 ```sh
