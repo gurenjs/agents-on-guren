@@ -68,8 +68,9 @@ The three pairs above were chosen by hand. `sweep.py` makes the changed
 versions mechanically, so the same set can be measured again after Guren
 changes. It reads the lines each reference patch adds under `app/` and `src/`
 and changes one token at a time: a number by one, a comparison, an equality, a
-sort direction, the operands of a subtraction, a boolean, `&&` and `||`, a
-leading `!`. Every candidate is measured (45 across the three tasks).
+sort direction, a boolean, `&&` and `||`, a leading `!`. One operator moves
+two: it swaps the operands of a subtraction. Every candidate is measured (45
+across the three tasks).
 
 Each task is prepared once, as `run.py` prepares a cell. Each version is then
 committed on top of the reference and read by `gate` and by the targeted
@@ -93,11 +94,12 @@ typecheck. The sweep therefore measures an implementation that ships without
 the plan's tests. It is the number to compare against once the references
 carry them.
 
-Three checks guard the sweep itself. Each hand-made mutation above must appear
-exactly once among the candidates and fail exactly its one hidden case. The
-reference is measured first and again last, and the two readings must be
-equal (`referenceStable`). Two full runs gave the same verdict for all 45
-versions.
+Two checks stop a run that has gone wrong. Each hand-made mutation above must
+appear exactly once among the candidates, and it must fail exactly its one
+hidden case. The reference is also measured first and again last, and the
+summary records whether the two readings are equal (`referenceStable`). That
+one is recorded and does not stop the run; it is true in both checked-in
+summaries. Two full runs gave the same verdict for all 45 versions.
 
 What the sweep does not show:
 
@@ -108,6 +110,15 @@ What the sweep does not show:
   counted for or against Guren.
 - The operators are textual. A change of meaning that needs more than one
   token (a dropped `authorize()` call, a missing scope) is not generated.
+- The operators read one line at a time and leave string literals alone, the
+  sort direction aside. The comparison a query passes as `'<='` is therefore
+  not changed, and neither is code inside the `${}` of a template literal.
+- A run that breaks is not kept apart from a verdict. A hidden suite that
+  times out or loses cases is recorded as failing, with `hiddenComplete`
+  false on its row, and a gate or plan report that cannot be read counts as
+  a difference. Neither happens in the checked-in summaries: every judged
+  version has a complete hidden report, at least one failing case where it
+  is counted as failing, and readable reports.
 - `change:evidence` is not run, since both sides of every pair above read the
   same lane and holds.
 
@@ -133,12 +144,17 @@ the result is what the plan's structured expectations catch, whoever writes
 the tests. A step reads a version differently when its outcome, a command's
 status or the state of one of its acceptance ids differs from the reference.
 
-| Feature | Hidden suite fails | Gate, no plan tests | Any step, no plan tests | Gate, plan tests | Any step, plan tests |
+| Feature | Hidden suite fails | Gate, no plan tests | Targeted step, no plan tests | Gate, plan tests | Any step, plan tests |
 | --- | --- | --- | --- | --- | --- |
 | Post tags | 8 | 0 | 0 | not comparable | 5 |
 | Comments | 10 | 0 | 0 | 6 | 6 |
 | Scheduled posts | 1 | 0 | 0 | 0 | 0 |
 | Total | 19 | 0 | 0 | 6 | 11 |
+
+Two things change between the sweeps: the tests, and how many steps are
+read. Of the 11 versions, 9 differ on the step the first sweep targets. The
+other 2 (the report action and its policy) differ only on the steps of the
+comment-report task, which the first sweep does not read.
 
 The post-tags reference fails one of its own plan's cases. `AC-post-tags-5`
 expects a validation error under `tags`, and the reference answers `tags.0`,
@@ -152,7 +168,7 @@ The eight versions no step separates:
 | Version | Why no case fails |
 | --- | --- |
 | Comments in the reverse order | `expect.inertia` names the page and says nothing of what it is handed |
-| Hidden after `<=` three reports, and the threshold at 2 and at 4 (three versions) | The same: which comments the page lists is not in `expect` |
+| A comment with three reports still listed (`<=` for `<`), and the threshold at 2 and at 4 (three versions) | The same: which comments the page lists is not in `expect` |
 | The command's order reversed | No behaviour can name a console command |
 | Tags left on a post after an edit removes them | `AC-post-tags-2` expects a status only; a `database.missing` row could have said it |
 | Tag names of at most 29 characters | The plan has a case for 31 characters and none for 30 |
