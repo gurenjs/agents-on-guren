@@ -6,23 +6,30 @@ that contradicts that plan. Each pair uses the same app, approved plan, public
 tests, commit message and toolchain. Its independent oracle is the original
 Stage 2 hidden suite.
 
-| Feature and single change | Hidden tests passed, reference → mutation | Ordinary gate | Targeted plan step | PR evidence |
+| Feature and single change | Hidden tests passed, reference → changed | Ordinary gate | Targeted plan step | PR evidence |
 | --- | --- | --- | --- | --- |
 | Post tags accept 29 characters at most instead of the approved 30 | 6/6 → 5/6 | Both pass | Both fail | Both high, held |
-| The post page lists comments newest first instead of oldest first | 8/8 → 7/8 | Both pass | Both fail | Both high, held |
-| The scheduled-posts command lists the latest publication first instead of the soonest | 7/7 → 6/7 | Both pass | Both verify | Both high, held |
+| The post page lists comments newest first instead of oldest first | 8/8 → 7/8 | Reference passes, changed fails | Reference verifies, changed fails on `AC-comments-11` | Both high, held |
+| The scheduled-posts command lists the latest publication first instead of the soonest | 7/7 → 6/7 | Reference passes, changed fails | Reference verifies, changed fails on `AC-scheduled-publish-14` | Both high, held |
+| The scheduled-posts command lists the posts in no stated order | 7/7 → 6/7 | Reference passes, changed fails | Reference verifies, changed fails on `AC-scheduled-publish-14` | Both high, held |
 
-The scheduled command isolates a gap. Its approved plan specifies ascending
-publication time. The command step runs code generation and typechecking. Both
-succeed with the comparison reversed. The hidden test inserts two posts and
-compares their printed publication times. Only that test fails on the mutation.
+The comments and scheduled-posts plans were revised for RFC 0046 of Guren
+(see [Command behaviours and an order](#command-behaviours-and-an-order)).
+Each gained one behaviour that states the order of its list, in a task of its
+own, and each reference gained the one test that behaviour needs. The
+targeted step is now that task's judging step. Before the revision, the
+scheduled-posts step ran code generation and the typecheck, both of which
+pass with the comparison reversed, so the step verified on both sides. The
+comments step failed on both sides, since its behaviours had no tests.
 
-For tags and comments, the reference patches ship feature code without the
-plan-linked acceptance cases the HTTP step expects. Those cases are pending
-even on the reference. PR evidence also reports missing browser coverage and
-unobserved red runs on the feature changes. Within each pair the lane,
-eligibility and hold codes match. All six changes require review. The sample
-measures three chosen regressions and supplies no general defect detection rate.
+For tags, the reference patch ships feature code without the plan-linked
+acceptance cases the HTTP step expects. Those cases are pending even on the
+reference. PR evidence also reports missing browser coverage and unobserved
+red runs on every change. The gate's test stage now runs the plan tests the
+comments and scheduled-posts references carry, so its `test` stage (and only
+that stage) fails on their changed versions and PR evidence adds `gate-failed`; the lane stays high on both
+sides. The sample measures four chosen regressions and supplies no general
+defect detection rate.
 
 ## Reproduce
 
@@ -38,12 +45,14 @@ diff -u harness/verification/baseline.json ./verification-run/summary.json
 
 Each cell starts in a fresh disposable clone at the commit in the task's
 `task.json`. Stage 2 pinned CLI 2.27.0. The shared `toolchain.patch` pins CLI
-2.42.0 and its matching application packages before either side is measured.
+2.43.0, `@guren/testing` 1.17.0 and the matching application packages before
+either side is measured.
 Bun installs from the resulting frozen lockfile. The evaluator commits the
 approved plan and regenerated baseline, then applies the reference patch,
 optionally changes one literal or comparison, regenerates, and commits the
-feature. That commit names steps from both tasks in the plan. The single
-feature commit cannot reproduce the test-first history of a development PR.
+feature. That commit names a step of every task the feature touches. The
+single feature commit cannot reproduce the test-first history of a
+development PR, so it shows nothing about red runs.
 
 The evaluator runs the following checks before copying in any hidden tests.
 
@@ -53,16 +62,72 @@ The evaluator runs the following checks before copying in any hidden tests.
   keep the behavioural comparison reproducible. The local audit stays enabled.
   The summary records the gate, lane, holds and eligibility separately.
 - `plan:verify --step … --ci --json` judges the relevant step of the approved
-  plan. Its individual checks and pending acceptance IDs appear in the summary.
+  plan. Its individual checks, the findings of a failed check, and each
+  acceptance id's state appear in the summary, with the order failure a
+  behaviour recorded (`acceptance[id].order`).
 
 The runner then copies the task's hidden suite and shared helpers into the
 clone and runs it. It checks the expected case count and requires every
 reference case to pass. On the mutation exactly the case named in the runner
 must fail. An unexpected exit, missing report or broken oracle stops the run.
 Each output directory contains the full CLI reports, stderr, test log and JUnit
-XML. The checked-in baseline contains the compact verdicts from all six cells.
+XML. The checked-in baseline contains the compact verdicts from all eight
+cells, and two consecutive runs gave the same `summary.json`. `--only TASK` or
+`--only TASK/VARIANT` runs some cells alone; such a summary is not the
+baseline's.
+
+## Command behaviours and an order
+
+RFC 0046 of Guren lets a plan behaviour run a console command and state the
+order of a list (`expect.order`), and has `plan:verify` read that the test
+asserts it with `assertOrdered()`. The RFC measures it here against five
+criteria. All five hold on the pinned toolchain.
+
+| Criterion | Cell | Result |
+| --- | --- | --- |
+| The scheduled-posts reference verifies the step, and the reversed version fails it on `AC-scheduled-publish-14` with the two rows; the comments pair does the same through `prop` | `reference`, `mutation` of both tasks | Both references verify. The reversed command fails as `violated`, `publishedAt asc`, at rows 1 and 2 (`Later` before `Sooner first`). The reversed comments fail as `violated`, `id asc`, rows `{"id":8}` and `{"id":7}` |
+| The version with no ordering fails on the same behaviour as `violated` | `scheduled-publish/unordered` | `violated`, `publishedAt asc`, the same two rows: the test inserts the later post first, so id order is not the expected order |
+| Deleting the `assertOrdered()` call fails the step without a run, naming the behaviour | `scheduled-publish/no-assertion` | The `tests` check fails as `not run`, with "[AC-scheduled-publish-14] no test carrying it asserts its order with assertOrdered() on the result of console('posts:scheduled')". The behaviour stays `pending`; the gate and the hidden suite pass |
+| Deleting the command's class after its step verified expires the record | `scheduled-publish/reference`, `expiry` | The step's record fingerprints the class, `src/console.ts` and the test, so removing the class expires it. `plan:status` reads `command.postsScheduled` as `verified`, then as `planned` with an `incomplete` hold |
+| The tags plan, which gains nothing, keeps its hash, its approval and its derived steps | `post-tags` | Under CLI 2.42.0 and 2.43.0 the plan reads approved at the same hash with the same seven steps, and both cells match the previous baseline |
+
+How the plans were changed:
+
+- The scheduled-posts command lands in the story task `task.scheduled-list`.
+  Its judging step is `task/story/task.scheduled-list/commands`. A task
+  naming `Post` would have merged into the Post slice, whose step must pass
+  all thirteen behaviours the reference ships no test for. The derivation
+  prints `command-reads-unstated` for the plan, and the Post slice comes
+  first by document order.
+- The comments order sits in the story task `task.comments-order`, whose only
+  step is `task/story/task.comments-order/tests`. The route already exists, so
+  that step runs `tests`, not `tests:fail`.
+- Both were revised with `plan:revise --edited` (to `planVersion` 4, recorded
+  under `revisions/`) and approved at the new hash with `plan:approve`.
+- The test of `AC-scheduled-publish-14` inserts a post for 2 March 2099, then
+  two for 1 March, so the rows are out of the expected order and the tie on
+  `publishedAt` exercises the `id` key. Fixed instants keep the printed rows
+  the same on every run.
+- The test of `AC-comments-11` inserts its two comments in id order, which is
+  the expected order: ids are assigned on insert, so "out of order" cannot be
+  followed without setting them. It catches the reversed sort but would pass
+  with the sort removed, and the plan's checks did not warn about its prose
+  `given`. That is a data point for the RFC's Open Question 3.
+
+`toolchain.patch` also drops the lockfile's nested `@guren/core/@guren/server`
+entry. `bun install` kept it at 2.41.0 while the top-level copy moved to
+2.42.0, and the two copies broke the typecheck of every `TestApp.fromApp()`
+call.
+
 
 ## A sweep of one-token mutations
+
+The two sweeps below were measured with CLI 2.42.0, the plans before the
+RFC 0046 revision, and the steps `run.py` named then
+(`task/foundation/commands` for scheduled posts, `task/entity/model.comment/http/2`
+for comments). `sweep.py` reads the current `run.py`, `toolchain.patch` and
+plans, so its checked-in summaries reproduce only from the commit before that
+revision until the sweeps are run again.
 
 The three pairs above were chosen by hand. `sweep.py` makes the changed
 versions mechanically, so the same set can be measured again after Guren
