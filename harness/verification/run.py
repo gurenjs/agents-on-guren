@@ -172,6 +172,10 @@ def cell(app, source, task, variant, logs):
                              for c in record["commands"] if c["status"] == "fail"},
             "pendingAcceptance": [a["id"] for a in record.get("acceptance", []) if a["status"] == "pending"],
             "acceptance": {a["id"]: {k: a[k] for k in ("status", "order") if k in a} for a in record.get("acceptance", [])},
+            # What the report says of every element once this run's record is laid over it: a step can
+            # verify while saying no behaviour reaches an element, which is not a claim to have checked it.
+            "elements": {e["id"]: e["state"] + (f" ({e['hold']['kind']})" if "hold" in e else "")
+                         for e in plan["elements"]},
             "evidenceGateOK": evidence["gate"]["ok"], "lane": (evidence.get("lane") or {}).get("floor"),
             "eligible": evidence["eligible"], "holds": sorted({h["code"] for h in evidence["holds"]}),
             "hiddenPassed": case.test_count - len(failed), "hiddenFailed": failed,
