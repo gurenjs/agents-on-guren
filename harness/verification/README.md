@@ -8,7 +8,7 @@ Stage 2 hidden suite.
 
 | Feature and single change | Hidden tests passed, reference → changed | Ordinary gate | Targeted plan step | PR evidence |
 | --- | --- | --- | --- | --- |
-| Post tags accept 29 characters at most instead of the approved 30 | 6/6 → 5/6 | Both pass | Both fail | Both high, held |
+| Post tags accept 29 characters at most instead of the approved 30 | 6/6 → 5/6 | Both pass | Both fail the same way: every behaviour pending | Both high, held |
 | The post page lists comments newest first instead of oldest first | 8/8 → 7/8 | Reference passes, changed fails | Reference verifies, changed fails on `AC-comments-11` | Both high, held |
 | The scheduled-posts command lists the latest publication first instead of the soonest | 7/7 → 6/7 | Reference passes, changed fails | Reference verifies, changed fails on `AC-scheduled-publish-14` | Both high, held |
 | The scheduled-posts command lists the posts in no stated order | 7/7 → 6/7 | Reference passes, changed fails | Reference verifies, changed fails on `AC-scheduled-publish-14` | Both high, held |
@@ -24,12 +24,28 @@ comments step failed on both sides, since its behaviours had no tests.
 
 For tags, the reference patch ships feature code without the plan-linked
 acceptance cases the HTTP step expects. Those cases are pending even on the
-reference. PR evidence also reports missing browser coverage and unobserved
+reference, so the step fails on both sides for the same reason and does not
+tell them apart. PR evidence also reports missing browser coverage and unobserved
 red runs on every change. The gate's test stage now runs the plan tests the
 comments and scheduled-posts references carry, so its `test` stage (and only
 that stage) fails on their changed versions and PR evidence adds `gate-failed`; the lane stays high on both
 sides. The sample measures four chosen regressions and supplies no general
 defect detection rate.
+
+### What each element reads
+
+The summary also keeps every element's state as `plan:verify` reports it once
+the cell's record is laid over the plan (`elements`). A step can verify while
+saying that no behaviour reaches one of its elements, and that is not a claim
+to have checked it. On the pinned toolchain:
+
+- The scheduled-posts reference lifts `command.postsScheduled` to `verified`.
+  On the three changed versions it stays `wired`: the command exists and is
+  registered, and nothing verified it.
+- The comments step verifies on the reference and lifts no element. Its task
+  owns no element of its own, only the behaviour.
+- The tags step lifts no element on either side, and the two sides read the
+  same element by element.
 
 ## Reproduce
 
@@ -64,7 +80,8 @@ The evaluator runs the following checks before copying in any hidden tests.
 - `plan:verify --step … --ci --json` judges the relevant step of the approved
   plan. Its individual checks, the findings of a failed check, and each
   acceptance id's state appear in the summary, with the order failure a
-  behaviour recorded (`acceptance[id].order`).
+  behaviour recorded (`acceptance[id].order`) and every element's state
+  once the record is laid over the plan (`elements`).
 
 The runner then copies the task's hidden suite and shared helpers into the
 clone and runs it. It checks the expected case count and requires every
@@ -122,12 +139,9 @@ call.
 
 ## A sweep of one-token mutations
 
-The two sweeps below were measured with CLI 2.42.0, the plans before the
-RFC 0046 revision, and the steps `run.py` named then
-(`task/foundation/commands` for scheduled posts, `task/entity/model.comment/http/2`
-for comments). `sweep.py` reads the current `run.py`, `toolchain.patch` and
-plans, so its checked-in summaries reproduce only from the commit before that
-revision until the sweeps are run again.
+Both sweeps below were measured with CLI 2.43.0, the plans as revised for
+RFC 0046, and the steps `run.py` names. The summaries measured earlier with
+CLI 2.42.0, before that revision, are in the history of this directory.
 
 The three pairs above were chosen by hand. `sweep.py` makes the changed
 versions mechanically, so the same set can be measured again after Guren
@@ -146,18 +160,20 @@ passes is left out, since nothing here can tell whether it is wrong.
 | Feature | Versions | Fail the typecheck | Hidden suite passes | Hidden suite fails | Gate reads it differently | Plan step reads it differently |
 | --- | --- | --- | --- | --- | --- | --- |
 | Post tags | 25 | 2 | 15 | 8 | 0 | 0 |
-| Comments | 16 | 1 | 5 | 10 | 0 | 0 |
-| Scheduled posts | 4 | 1 | 2 | 1 | 0 | 0 |
-| Total | 45 | 4 | 22 | 19 | 0 | 0 |
+| Comments | 16 | 1 | 5 | 10 | 1 | 1 |
+| Scheduled posts | 4 | 1 | 2 | 1 | 1 | 1 |
+| Total | 45 | 4 | 22 | 19 | 2 | 2 |
 
-Neither check separates any of the 19 versions from its reference. The reason
-is the one the table at the top shows. The reference patches add no tests, so
-the gate's test stage runs the two test files of the baseline application, and
-the plan step of the first two tasks fails on the reference for the same
-missing acceptance cases. The third task's step runs code generation and the
-typecheck. The sweep therefore measures an implementation that ships without
-the plan's tests. It is the number to compare against once the references
-carry them.
+The two versions both checks separate are the reversed orders of the comments
+and of the scheduled posts, the hand-made changes of the table at the top. The
+comments and scheduled-posts references carry the one test their order
+behaviour needs, the gate's test stage runs it, and the targeted step fails on
+it. The other 17 versions are not separated. The tags reference carries no
+test of its plan, so its gate runs the two test files of the baseline
+application and its step fails on the reference for missing acceptance cases.
+The other two references carry no test but the order one. The sweep therefore
+measures implementations that ship at most one of their plan's tests. It is
+the number to compare against the second sweep, where they carry them all.
 
 Three checks stop a run that has gone wrong. Each hand-made mutation above
 must appear exactly once among the candidates, and it must fail exactly its
@@ -182,10 +198,9 @@ A version is `invalid` only when the gate's code generation fails or its
 typecheck reports a compiler error. The reference must pass the typecheck too.
 The application's database is restored before each version, since it is
 git-ignored and a reset leaves it. Both checked-in summaries count 0 broken
-versions, and replaying these rules over the logs of the last two runs gives
-the same verdict for every version.
+versions.
 
-Four full runs gave the same verdict for all 45 versions.
+Two full runs gave the same summary.
 
 What the sweep does not show:
 
@@ -201,9 +216,10 @@ What the sweep does not show:
   not changed, and neither is code inside the `${}` of a template literal.
 - The targeted step is compared by its outcome, its commands' statuses and
   its pending acceptance ids. A case that goes from passing to failing while
-  all three stay the same would not be seen. With no plan tests every case
-  is pending, so this cannot happen in the first sweep, and the second sweep
-  compares every acceptance id.
+  all three stay the same would not be seen. In the first sweep only the two
+  order behaviours have a test, and either failing changes the step's
+  outcome, so this cannot happen there. The second sweep compares every
+  acceptance id.
 - `change:evidence` is not run, since both sides of every pair above read the
   same lane and holds.
 
@@ -232,14 +248,15 @@ status or the state of one of its acceptance ids differs from the reference.
 | Feature | Hidden suite fails | Gate, no plan tests | Targeted step, no plan tests | Gate, plan tests | Any step, plan tests |
 | --- | --- | --- | --- | --- | --- |
 | Post tags | 8 | 0 | 0 | not comparable | 5 |
-| Comments | 10 | 0 | 0 | 6 | 6 |
-| Scheduled posts | 1 | 0 | 0 | 0 | 0 |
-| Total | 19 | 0 | 0 | 6 | 11 |
+| Comments | 10 | 1 | 1 | 7 | 7 |
+| Scheduled posts | 1 | 1 | 1 | 1 | 1 |
+| Total | 19 | 2 | 2 | 8 | 13 |
 
 Two things change between the sweeps: the tests, and how many steps are
-read. Of the 11 versions, 9 differ on the step the first sweep targets. The
-other 2 (the report action and its policy) differ only on the steps of the
-comment-report task, which the first sweep does not read.
+read. Of the 13 versions, 7 differ on the step the first sweep targets. The
+other 6 (the report action, and five changes to the comment policy) differ
+only on the steps of the comment and comment-report tasks, which the first
+sweep does not read.
 
 The post-tags reference fails one of its own plan's cases. `AC-post-tags-5`
 expects a validation error under `tags`, and the reference answers `tags.0`,
@@ -248,20 +265,21 @@ scaffold would write it. The gate's test stage therefore fails on that
 reference and on every version of it, which is why its gate column is not
 comparable, and the steps are compared by acceptance id.
 
-The eight versions no step separates:
+The six versions no step separates:
 
 | Version | Why no case fails |
 | --- | --- |
-| Comments in the reverse order | `expect.inertia` names the page and says nothing of what it is handed |
-| A comment with three reports still listed (`<=` for `<`), and the threshold at 2 and at 4 (three versions) | The same: which comments the page lists is not in `expect` |
-| The command's order reversed | No behaviour can name a console command |
+| A comment with three reports still listed (`<=` for `<`), and the threshold at 2 and at 4 (three versions) | `expect.inertia` names the page and says nothing of which comments it is handed |
 | Tags left on a post after an edit removes them | `AC-post-tags-2` expects a status only; a `database.missing` row could have said it |
 | Tag names of at most 29 characters | The plan has a case for 31 characters and none for 30 |
 | Tag names of at most 31 characters | `AC-post-tags-5` would fail on its status, and already fails on the reference |
 
-Five more versions pass the hidden suite and are separated by a step. Three
+Six more versions pass the hidden suite and are separated by a step. Three
 fail a validation case (a comment of no characters accepted, one of 2001
-accepted, one-character tags dropped). Two tighten a bound of the comment
+accepted, one-character tags dropped). One reverses the scheduled-posts
+command's tie-break on `id`, which the hidden suite does not check and
+`AC-scheduled-publish-14` does, since its test holds two posts at the same
+time. Two tighten a bound of the comment
 validator (at least 2 characters, at most 1999), which no case fails:
 `plan:verify` reads the validator's rule against the planned one and leaves
 the step `incomplete`. It reads a tighter bound as a difference and a looser
@@ -269,8 +287,7 @@ one as unknown, so the two looser versions are caught by their cases alone.
 
 The plan's tests were written by one agent per task, given the plan and the
 application with the reference applied, and neither the hidden suite nor the
-list of versions. Nothing enforces that. Three full runs gave the same verdict
-for all 45 versions.
+list of versions. Nothing enforces that. Two full runs gave the same summary.
 
 ```sh
 python3 harness/verification/sweep.py ../agents-on-guren-app ./sweep-plan-run --jobs 3 --plan-tests
