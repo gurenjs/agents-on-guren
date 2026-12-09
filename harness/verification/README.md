@@ -61,8 +61,9 @@ diff -u harness/verification/baseline.json ./verification-run/summary.json
 
 Each cell starts in a fresh disposable clone at the commit in the task's
 `task.json`. Stage 2 pinned CLI 2.27.0. The shared `toolchain.patch` pins CLI
-2.43.0, `@guren/testing` 1.17.0 and the matching application packages before
-either side is measured.
+2.44.0, `@guren/testing` 1.18.0 and the matching application packages before
+either side is measured. The eight cells read the same under 2.44.0 as under
+2.43.0, and the checked-in baseline is unchanged.
 Bun installs from the resulting frozen lockfile. The evaluator commits the
 approved plan and regenerated baseline, then applies the reference patch,
 optionally changes one literal or comparison, regenerates, and commits the
@@ -106,7 +107,7 @@ criteria. All five hold on the pinned toolchain.
 | The version with no ordering fails on the same behaviour as `violated` | `scheduled-publish/unordered` | `violated`, `publishedAt asc`, the same two rows: the test inserts the later post first, so id order is not the expected order |
 | Deleting the `assertOrdered()` call fails the step without a run, naming the behaviour | `scheduled-publish/no-assertion` | The `tests` check fails as `not run`, with "[AC-scheduled-publish-14] no test carrying it asserts its order with assertOrdered() on the result of console('posts:scheduled')". The behaviour stays `pending`; the gate and the hidden suite pass |
 | Deleting the command's class after its step verified expires the record | `scheduled-publish/reference`, `expiry` | The step's record fingerprints the class, `src/console.ts` and the test, so removing the class expires it. `plan:status` reads `command.postsScheduled` as `verified`, then as `planned` with an `incomplete` hold |
-| The tags plan, which gains nothing, keeps its hash, its approval and its derived steps | `post-tags` | Under CLI 2.42.0 and 2.43.0 the plan reads approved at the same hash with the same seven steps, and both cells match the previous baseline |
+| The tags plan, which gains nothing, keeps its hash, its approval and its derived steps | `post-tags` | Under CLI 2.42.0, 2.43.0 and 2.44.0 the plan reads approved at the same hash with the same seven steps, and both cells match the previous baseline |
 
 How the plans were changed:
 
@@ -120,7 +121,9 @@ How the plans were changed:
   step is `task/story/task.comments-order/tests`. The route already exists, so
   that step runs `tests`, not `tests:fail`.
 - Both were revised with `plan:revise --edited` (to `planVersion` 4, recorded
-  under `revisions/`) and approved at the new hash with `plan:approve`.
+  under `revisions/`) and approved at the new hash with `plan:approve`. The
+  comments plan was revised once more for RFC 0047 (see
+  [The rows a behaviour expects](#the-rows-a-behaviour-expects)).
 - The test of `AC-scheduled-publish-14` inserts a post for 2 March 2099, then
   two for 1 March, so the rows are out of the expected order and the tie on
   `publishedAt` exercises the `id` key. Fixed instants keep the printed rows
@@ -139,9 +142,11 @@ call.
 
 ## A sweep of one-token mutations
 
-Both sweeps below were measured with CLI 2.43.0, the plans as revised for
-RFC 0046, and the steps `run.py` names. The summaries measured earlier with
-CLI 2.42.0, before that revision, are in the history of this directory.
+Both sweeps below were measured with CLI 2.44.0 and the steps `run.py`
+names. The first reads the plans as revised for RFC 0046 and gives the same
+summary as under 2.43.0. The second also reads the comments plan as revised
+for RFC 0047. The summaries measured earlier with CLI 2.42.0 and 2.43.0 are
+in the history of this directory.
 
 The three pairs above were chosen by hand. `sweep.py` makes the changed
 versions mechanically, so the same set can be measured again after Guren
@@ -239,8 +244,9 @@ one. The tests are one case per behaviour of the approved plan (8, 14 and
 13), titled with its id and requesting its route through a `TestApp`. Each
 asserts what the behaviour's `expect` states and nothing else: the status,
 the redirect, the page an Inertia response names, the keys of the validation
-errors, the database rows. That is the form the plan scaffold of the pinned
-CLI writes. What only a description says ("oldest first") is not asserted, so
+errors, the database rows, and the rows a page prop holds or leaves out
+(`assertRows()`). That is the form the plan scaffold of the pinned CLI
+writes. What only a description says ("oldest first") is not asserted, so
 the result is what the plan's structured expectations catch, whoever writes
 the tests. A step reads a version differently when its outcome, a command's
 status or the state of one of its acceptance ids differs from the reference.
@@ -248,15 +254,15 @@ status or the state of one of its acceptance ids differs from the reference.
 | Feature | Hidden suite fails | Gate, no plan tests | Targeted step, no plan tests | Gate, plan tests | Any step, plan tests |
 | --- | --- | --- | --- | --- | --- |
 | Post tags | 8 | 0 | 0 | not comparable | 5 |
-| Comments | 10 | 1 | 1 | 7 | 7 |
+| Comments | 10 | 1 | 1 | 9 | 9 |
 | Scheduled posts | 1 | 1 | 1 | 1 | 1 |
-| Total | 19 | 2 | 2 | 8 | 13 |
+| Total | 19 | 2 | 2 | 10 | 15 |
 
 Two things change between the sweeps: the tests, and how many steps are
-read. Of the 13 versions, 7 differ on the step the first sweep targets. The
-other 6 (the report action, and five changes to the comment policy) differ
-only on the steps of the comment and comment-report tasks, which the first
-sweep does not read.
+read. Of the 15 versions, 7 differ on the step the first sweep targets. The
+other 8 (the report action, five changes to the comment policy, and two
+changes to the report threshold) differ only on the steps of the comment and
+comment-report tasks, which the first sweep does not read.
 
 The post-tags reference fails one of its own plan's cases. `AC-post-tags-5`
 expects a validation error under `tags`, and the reference answers `tags.0`,
@@ -265,11 +271,11 @@ scaffold would write it. The gate's test stage therefore fails on that
 reference and on every version of it, which is why its gate column is not
 comparable, and the steps are compared by acceptance id.
 
-The six versions no step separates:
+The four versions no step separates:
 
 | Version | Why no case fails |
 | --- | --- |
-| A comment with three reports still listed (`<=` for `<`), and the threshold at 2 and at 4 (three versions) | `expect.inertia` names the page and says nothing of which comments it is handed |
+| The report threshold at 2 | No behaviour describes a comment with two reports, and the comment `AC-reports-4` seeds with three is hidden either way |
 | Tags left on a post after an edit removes them | `AC-post-tags-2` expects a status only; a `database.missing` row could have said it |
 | Tag names of at most 29 characters | The plan has a case for 31 characters and none for 30 |
 | Tag names of at most 31 characters | `AC-post-tags-5` would fail on its status, and already fails on the reference |
@@ -287,9 +293,48 @@ one as unknown, so the two looser versions are caught by their cases alone.
 
 The plan's tests were written by one agent per task, given the plan and the
 application with the reference applied, and neither the hidden suite nor the
-list of versions. Nothing enforces that. Two full runs gave the same summary.
+list of versions. The comments tests were written again that way for the
+revised plan. Nothing enforces that. Two full runs gave the same summary.
 
 ```sh
 python3 harness/verification/sweep.py ../agents-on-guren-app ./sweep-plan-run --jobs 3 --plan-tests
 diff -u harness/verification/sweep-plan-tests.json ./sweep-plan-run/summary.json
 ```
+
+## The rows a behaviour expects
+
+RFC 0047 of Guren lets a plan behaviour state which rows a page, a JSON body
+or a command's output holds or leaves out (`expect.rows`), and has
+`plan:verify` read that the test asserts each entry with `assertRows()`. The
+RFC measures it here against four criteria. All four hold on CLI 2.44.0.
+
+| Criterion | Where | Result |
+| --- | --- | --- |
+| The comments reference reads on every step as in the previous sweep, and the steps separate at least 8 of the 10 versions the hidden suite fails, with `AC-reports-4` failing as `violated` and naming the row | `sweep.py --plan-tests` | The reference reads exactly as before (the gate passes, the two `tests` steps read `failed`). The steps separate 9 of 10. A comment with three reports still listed (`<=` for `<`) and the threshold at 4 both fail `AC-reports-4` as `violated`, `missing {"body":"Spam"}`, at row 1 of 2 |
+| Deleting an `assertRows()` call fails its step without a run, naming the behaviour | The reference with the plan's tests, `task/entity/model.commentReport/http` | The step verifies with the call. Without the `missing` call, the `tests` check fails as `not run` in 13 ms, with "[AC-reports-4] no test carrying it asserts expect.rows[1] on GET /posts/:id with assertRows(…)". The behaviour stays `pending` |
+| A copy of the `AC-reports-4` test whose post holds no other comment fails on the reference as `unexercised` | The same application, `bun test` on the copy | The copy drops the comment "Still here" and the `has` call naming it. The `missing` call fails as `unexercised`: `comments` holds no rows, so an implementation that lists nothing would pass |
+| The tags and scheduled-posts plans keep their hashes, their approvals and their derived steps, and their counts do not move | All three scripts | Both plans read approved at their hashes under 2.44.0. Their tasks in both sweeps, and all eight `run.py` cells, give the same summary as under 2.43.0 |
+
+How the plan was changed:
+
+- `AC-comments-5` gained a `has` for each of its two comments, and its
+  `given` names them ("First comment" and "Second comment").
+- `AC-reports-4` gained a `has` for a comment nobody reported ("Still here")
+  and a `missing` for the reported one ("Spam"), beside the database row it
+  already stated. Its `given` names both comments.
+- The plan was revised with `plan:revise --edited` (to `planVersion` 6,
+  recorded as `revisions/0002.json`) and approved at the new hash.
+- The comments tests were written again by an agent given only the
+  application with the reference applied and the revised plan. It translated
+  each entry into one `assertRows()` call and asserted nothing the
+  descriptions say beyond `expect`.
+
+The two `has` entries of `AC-comments-5` separate no further version: none of
+the sweep's versions drops a comment from the page. The version left over,
+the threshold at 2, needs a behaviour for a comment with two reports, which
+the RFC's rule on a bound would ask a producer to write. The rule is in the
+prompt, and this plan was not drafted again.
+
+The second and third criteria were checked by hand in a prepared copy of the
+application (`sweep.py`'s preparation with `--plan-tests`), since `run.py`
+reads only the references, which carry no test of `AC-reports-4`.
