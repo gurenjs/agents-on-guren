@@ -1,140 +1,142 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
-import { TestApp, readInertiaResponse } from '@guren/testing'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { TestApp } from '@guren/testing'
 import app from '../../../src/app.js'
 import { Comment } from '../../../app/Models/Comment.js'
-import type { UserRecord } from '../../../app/Models/User.js'
-import { clearComments, makeComment, makePost, makeUser, removeFixtures } from './support.js'
+import { Fixtures } from './support.js'
 
-// Each test asserts the fields its behaviour's `expect` states in
-// docs/plans/comments-moderation/plan.json, and nothing else.
+// The behaviours of task.comments in docs/plans/comments-moderation/plan.json.
+
+async function errorKeys(response: { json<T>(): Promise<T> }): Promise<string[]> {
+  const payload = await response.json<{ errors?: Record<string, unknown> }>()
+  return Object.keys(payload.errors ?? {}).sort()
+}
+
 describe('comments-moderation: comments', () => {
   let http: TestApp
+  const fixtures = new Fixtures()
 
   beforeAll(async () => {
     http = await TestApp.fromApp(app)
   })
 
-  beforeEach(clearComments)
-  afterEach(removeFixtures)
-
-  // A mutating request needs the session and XSRF-TOKEN cookies a page sets.
-  async function guestWithCsrf(): Promise<TestApp> {
-    const primed: TestApp = await http.withCsrf('/login')
-    return primed
-  }
-
-  async function signedIn(user: UserRecord): Promise<TestApp> {
-    const primed: TestApp = await http.withCsrf('/login')
-    return primed.actingAs(user)
-  }
+  afterAll(async () => {
+    await fixtures.cleanUp()
+  })
 
   test("[AC-comments-1] A signed-in user can comment on someone else's post, and the post page lists the comment with its author.", async () => {
-    const author = await makeUser('Post author')
-    const user = await makeUser('Commenter')
-    const post = await makePost(author)
-    const client: TestApp = await signedIn(user)
+    const other = await fixtures.user('Post author')
+    const user = await fixtures.user('Commenter')
+    const post = await fixtures.post(other)
 
+    const client = await http.actingAs(user).withCsrf(`/posts/${post.id}`)
     await client
       .post(`/posts/${post.id}/comments`, { body: 'Nice post' })
       .assertStatus(303)
       .assertRedirect(`/posts/${post.id}`)
 
-    expect(await Comment.first({ body: 'Nice post' })).not.toBeNull()
+    expect(await Comment.where('body', 'Nice post').first()).not.toBeNull()
   })
 
   test('[AC-comments-2] An empty comment is rejected.', async () => {
-    const user = await makeUser('Commenter')
-    const post = await makePost(await makeUser('Post author'))
-    const client: TestApp = await signedIn(user)
+    const user = await fixtures.user('Commenter')
+    const post = await fixtures.post(user)
 
-    const response = await client.post(`/posts/${post.id}/comments`, { body: '' })
+    const client = await http.actingAs(user).withCsrf(`/posts/${post.id}`)
+    const response = await client.json().post(`/posts/${post.id}/comments`, { body: '' }).assertStatus(422)
 
-    expect(response.status).toBe(422)
-    const json = await response.json<{ errors?: Record<string, unknown> }>()
-    expect(json.errors).toHaveProperty('body')
+    expect(await errorKeys(response)).toEqual(['body'])
   })
 
   test('[AC-comments-3] A comment longer than 2000 characters is rejected.', async () => {
-    const user = await makeUser('Commenter')
-    const post = await makePost(await makeUser('Post author'))
-    const client: TestApp = await signedIn(user)
+    const user = await fixtures.user('Commenter')
+    const post = await fixtures.post(user)
 
-    const response = await client.post(`/posts/${post.id}/comments`, { body: 'x'.repeat(2001) })
+    const client = await http.actingAs(user).withCsrf(`/posts/${post.id}`)
+    const response = await client
+      .json()
+      .post(`/posts/${post.id}/comments`, { body: 'x'.repeat(2001) })
+      .assertStatus(422)
 
-    expect(response.status).toBe(422)
-    const json = await response.json<{ errors?: Record<string, unknown> }>()
-    expect(json.errors).toHaveProperty('body')
+    expect(await errorKeys(response)).toEqual(['body'])
   })
 
   test('[AC-comments-4] A guest who tries to comment is sent to the login page and nothing is stored.', async () => {
-    const post = await makePost(await makeUser('Post author'))
-    const guest: TestApp = await guestWithCsrf()
+    const author = await fixtures.user('Post author')
+    const post = await fixtures.post(author)
 
-    await guest.post(`/posts/${post.id}/comments`, { body: 'Hello' }).assertRedirect('/login')
+    const client = await http.withCsrf(`/posts/${post.id}`)
+    await client.post(`/posts/${post.id}/comments`, { body: 'Hello' }).assertRedirect('/login')
   })
 
   test('[AC-comments-5] The post page lists visible comments oldest first, each with id, body, author and createdAt.', async () => {
-    const author = await makeUser('Post author')
-    const post = await makePost(author)
-    await makeComment(post, author, 'First')
-    await makeComment(post, await makeUser('Commenter'), 'Second')
+    const author = await fixtures.user('Post author')
+    const post = await fixtures.post(author)
+    await fixtures.comment(post, author, 'First comment')
+    await fixtures.comment(post, author, 'Second comment')
 
-    const response = await http.get(`/posts/${post.id}`)
-
-    expect(response.status).toBe(200)
-    const page = await readInertiaResponse(response.raw)
-    expect(page.payload.component).toBe('posts/Show')
+    await http
+      .json()
+      .get(`/posts/${post.id}`)
+      .assertStatus(200)
+      .assertInertia('posts/Show')
+      .assertRows({ rows: { prop: 'comments' }, has: { body: 'First comment' } })
+      .assertRows({ rows: { prop: 'comments' }, has: { body: 'Second comment' } })
   })
 
   test('[AC-comments-6] The author of a comment can delete it.', async () => {
-    const user = await makeUser('Commenter')
-    const post = await makePost(await makeUser('Post author'))
-    const comment = await makeComment(post, user, 'Mine')
-    const client: TestApp = await signedIn(user)
+    const postAuthor = await fixtures.user('Post author')
+    const user = await fixtures.user('Comment author')
+    const post = await fixtures.post(postAuthor)
+    const comment = await fixtures.comment(post, user, 'Mine')
 
+    const client = await http.actingAs(user).withCsrf(`/posts/${post.id}`)
     await client.delete(`/comments/${comment.id}`).assertStatus(303)
 
-    expect(await Comment.first({ body: 'Mine' })).toBeNull()
+    expect(await Comment.where('body', 'Mine').first()).toBeNull()
   })
 
   test("[AC-comments-7] The author of the post can delete someone else's comment on it.", async () => {
-    const user = await makeUser('Post author')
-    const post = await makePost(user)
-    const comment = await makeComment(post, await makeUser('Commenter'), 'Theirs')
-    const client: TestApp = await signedIn(user)
+    const user = await fixtures.user('Post author')
+    const other = await fixtures.user('Comment author')
+    const post = await fixtures.post(user)
+    const comment = await fixtures.comment(post, other, 'Theirs')
 
+    const client = await http.actingAs(user).withCsrf(`/posts/${post.id}`)
     await client.delete(`/comments/${comment.id}`).assertStatus(303)
 
-    expect(await Comment.first({ body: 'Theirs' })).toBeNull()
+    expect(await Comment.where('body', 'Theirs').first()).toBeNull()
   })
 
   test('[AC-comments-8] A user who wrote neither the comment nor the post cannot delete the comment, and it stays.', async () => {
-    const user = await makeUser('Bystander')
-    const post = await makePost(await makeUser('Post author'))
-    const comment = await makeComment(post, await makeUser('Commenter'), 'Keep me')
-    const client: TestApp = await signedIn(user)
+    const user = await fixtures.user('Bystander')
+    const commenter = await fixtures.user('Comment author')
+    const postAuthor = await fixtures.user('Post author')
+    const post = await fixtures.post(postAuthor)
+    const comment = await fixtures.comment(post, commenter, 'Keep me')
 
+    const client = await http.actingAs(user).withCsrf(`/posts/${post.id}`)
     await client.delete(`/comments/${comment.id}`).assertStatus(403)
 
-    expect(await Comment.first({ body: 'Keep me' })).not.toBeNull()
+    expect(await Comment.where('body', 'Keep me').first()).not.toBeNull()
   })
 
   test('[AC-comments-9] A guest cannot delete a comment.', async () => {
-    const author = await makeUser('Post author')
-    const comment = await makeComment(await makePost(author), author, 'A comment')
-    const guest: TestApp = await guestWithCsrf()
+    const author = await fixtures.user('Comment author')
+    const post = await fixtures.post(author)
+    const comment = await fixtures.comment(post, author, 'A comment')
 
-    await guest.delete(`/comments/${comment.id}`).assertRedirect('/login')
+    const client = await http.withCsrf(`/posts/${post.id}`)
+    await client.delete(`/comments/${comment.id}`).assertRedirect('/login')
   })
 
   test('[AC-comments-10] Deleting a post removes its comments.', async () => {
-    const user = await makeUser('Post author')
-    const post = await makePost(user)
-    await makeComment(post, user, 'On a deleted post')
-    const client: TestApp = await signedIn(user)
+    const user = await fixtures.user('Post author')
+    const post = await fixtures.post(user)
+    await fixtures.comment(post, user, 'On a deleted post')
 
+    const client = await http.actingAs(user).withCsrf(`/posts/${post.id}`)
     await client.delete(`/posts/${post.id}`).assertStatus(303)
 
-    expect(await Comment.first({ body: 'On a deleted post' })).toBeNull()
+    expect(await Comment.where('body', 'On a deleted post').first()).toBeNull()
   })
 })
