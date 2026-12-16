@@ -61,9 +61,10 @@ diff -u harness/verification/baseline.json ./verification-run/summary.json
 
 Each cell starts in a fresh disposable clone at the commit in the task's
 `task.json`. Stage 2 pinned CLI 2.27.0. The shared `toolchain.patch` pins CLI
-2.44.0, `@guren/testing` 1.18.0 and the matching application packages before
-either side is measured. The eight cells read the same under 2.44.0 as under
-2.43.0, and the checked-in baseline is unchanged.
+2.46.1, `@guren/testing` 1.18.0 and the matching application packages before
+either side is measured. The eight cells read the same under 2.46.1 as under
+2.44.0, except that the revised scheduled-posts plan names the `User` model
+its rows need, which adds two elements to that plan's four cells.
 Bun installs from the resulting frozen lockfile. The evaluator commits the
 approved plan and regenerated baseline, then applies the reference patch,
 optionally changes one literal or comparison, regenerates, and commits the
@@ -123,7 +124,9 @@ How the plans were changed:
 - Both were revised with `plan:revise --edited` (to `planVersion` 4, recorded
   under `revisions/`) and approved at the new hash with `plan:approve`. The
   comments plan was revised once more for RFC 0047 (see
-  [The rows a behaviour expects](#the-rows-a-behaviour-expects)).
+  [The rows a behaviour expects](#the-rows-a-behaviour-expects)), and both
+  for RFC 0048 (see
+  [The rows a behaviour starts from](#the-rows-a-behaviour-starts-from)).
 - The test of `AC-scheduled-publish-14` inserts a post for 2 March 2099, then
   two for 1 March, so the rows are out of the expected order and the tie on
   `publishedAt` exercises the `id` key. Fixed instants keep the printed rows
@@ -132,7 +135,8 @@ How the plans were changed:
   the expected order: ids are assigned on insert, so "out of order" cannot be
   followed without setting them. It catches the reversed sort but would pass
   with the sort removed, and the plan's checks did not warn about its prose
-  `given`. That is a data point for the RFC's Open Question 3.
+  `given`. That is a data point for the RFC's Open Question 3. With the rows
+  as a seed, `plan:order-storage` warns about it.
 
 `toolchain.patch` also drops the lockfile's nested `@guren/core/@guren/server`
 entry. `bun install` kept it at 2.41.0 while the top-level copy moved to
@@ -142,11 +146,10 @@ call.
 
 ## A sweep of one-token mutations
 
-Both sweeps below were measured with CLI 2.44.0 and the steps `run.py`
-names. The first reads the plans as revised for RFC 0046 and gives the same
-summary as under 2.43.0. The second also reads the comments plan as revised
-for RFC 0047. The summaries measured earlier with CLI 2.42.0 and 2.43.0 are
-in the history of this directory.
+Both sweeps below were measured with CLI 2.46.1 and the steps `run.py`
+names, on the plans as revised for RFC 0048. Both give the summaries measured
+under 2.44.0, before that revision. Earlier summaries, with CLI 2.42.0 and
+2.43.0, are in the history of this directory.
 
 The three pairs above were chosen by hand. `sweep.py` makes the changed
 versions mechanically, so the same set can be measured again after Guren
@@ -240,15 +243,20 @@ prints the versions and measures nothing.
 
 `--plan-tests` adds `tasks/<task>/plan-tests/` to the reference before it is
 committed, and judges every step of the plan where the first sweep judged
-one. The tests are one case per behaviour of the approved plan (8, 14 and
-13), titled with its id and requesting its route through a `TestApp`. Each
+one. The tests are one case per behaviour of the approved plan (8, 15 and
+14), titled with its id and requesting its route or running its command through
+a `TestApp`. Each
 asserts what the behaviour's `expect` states and nothing else: the status,
 the redirect, the page an Inertia response names, the keys of the validation
 errors, the database rows, and the rows a page prop holds or leaves out
-(`assertRows()`). That is the form the plan scaffold of the pinned CLI
-writes. What only a description says ("oldest first") is not asserted, so
-the result is what the plan's structured expectations catch, whoever writes
-the tests. A step reads a version differently when its outcome, a command's
+(`assertRows()`). The comments and scheduled-posts tests are the ones
+`plan:scaffold` writes from the plans' seeds, with the few calls it leaves
+filled in (see
+[The rows a behaviour starts from](#the-rows-a-behaviour-starts-from)). They
+include the two order behaviours, whose files take the place of the
+references' own. What only a description says ("oldest first") is not
+asserted outside those two, so the result is what the plan's structured
+expectations catch, whoever writes the tests. A step reads a version differently when its outcome, a command's
 status or the state of one of its acceptance ids differs from the reference.
 
 | Feature | Hidden suite fails | Gate, no plan tests | Targeted step, no plan tests | Gate, plan tests | Any step, plan tests |
@@ -291,10 +299,11 @@ validator (at least 2 characters, at most 1999), which no case fails:
 the step `incomplete`. It reads a tighter bound as a difference and a looser
 one as unknown, so the two looser versions are caught by their cases alone.
 
-The plan's tests were written by one agent per task, given the plan and the
+The post-tags tests were written by an agent given the plan and the
 application with the reference applied, and neither the hidden suite nor the
-list of versions. The comments tests were written again that way for the
-revised plan. Nothing enforces that. Two full runs gave the same summary.
+list of versions. Nothing enforces that. The other two tasks' tests were
+written the same way until RFC 0048, and gave the same summary. Two full runs
+gave the same summary.
 
 ```sh
 python3 harness/verification/sweep.py ../agents-on-guren-app ./sweep-plan-run --jobs 3 --plan-tests
@@ -306,7 +315,8 @@ diff -u harness/verification/sweep-plan-tests.json ./sweep-plan-run/summary.json
 RFC 0047 of Guren lets a plan behaviour state which rows a page, a JSON body
 or a command's output holds or leaves out (`expect.rows`), and has
 `plan:verify` read that the test asserts each entry with `assertRows()`. The
-RFC measures it here against four criteria. All four hold on CLI 2.44.0.
+RFC measures it here against four criteria. All four held on CLI 2.44.0, with
+the tests an agent wrote.
 
 | Criterion | Where | Result |
 | --- | --- | --- |
@@ -338,3 +348,54 @@ prompt, and this plan was not drafted again.
 The second and third criteria were checked by hand in a prepared copy of the
 application (`sweep.py`'s preparation with `--plan-tests`), since `run.py`
 reads only the references, which carry no test of `AC-reports-4`.
+
+## The rows a behaviour starts from
+
+RFC 0048 of Guren lets a plan behaviour state its setup as rows
+(`acceptance.seed`), which `plan:scaffold` writes as inserts. The RFC
+measures it here against six items. They hold on CLI 2.46.1, with the limits
+listed below the table.
+
+| Item | Where | Result |
+| --- | --- | --- |
+| 1. Each of the 30 non-empty `given`s of the three plans is rewritten as a seed | The comments and scheduled-posts plans here (25), and a copy of the tags plan that is not checked in (5) | 30 of 30: 29 seeds, and "no tags exist", which needs no row. `plan:render` fails no check on the three plans |
+| 2. The scaffold's test of `AC-scheduled-publish-14`, with nothing written by hand, passes on the reference and fails as `violated` on the reversed and the unordered versions | `plan:verify` of `task/story/task.scheduled-list/commands`, on an empty test database | The reference verifies. Both versions fail as `violated`, `publishedAt asc`, at row 1 (`Later` before `Sooner first`) |
+| 3. `AC-comments-11` with a seed gets `plan:order-storage`. Ordered by `createdAt` and then `id`, with times out of insertion order, its scaffolded test fails with the sort removed | A copy of the comments plan revised once more, and four versions of the controller | The warning is there with the order by `id`, and gone with the order by `createdAt`. A controller that sorts by both keys verifies. With the sort removed the test fails as `violated`, `createdAt asc`; with ties reversed, as `violated`, `id asc`. The test of the order by `id` passes with the sort removed |
+| 4. The tags plan, which gains no seed, keeps its hash, its approval and its derived steps | `post-tags` in all three scripts | Unchanged. The tasks derived from the three plans as they were before the seeds are the same under 2.44.0 and 2.46.0 |
+| 5. The sweep with the plan's tests is run again with setup the scaffold wrote from the seeds | `sweep.py --plan-tests` | The same summary as with the setup an agent wrote: 9 of 10 comments versions and 1 of 1 scheduled-posts versions, and the same checks read each one differently |
+| 6. Rows with ids 8, 7, 9 are selected on Postgres with no `ORDER BY` | Postgres 16.16, in a container | A table scan, a scan through an index on another column and a bitmap scan all return 8, 7, 9, where SQLite returns them by id. A listed order that differs from the expected one shows a missing sort there, so the RFC's Open Question 3 stays closed |
+
+How the plans were changed:
+
+- Each `given` became the rows its sentence names, with the values an insert
+  needs. Times relative to now became fixed instants: tomorrow is
+  2 January 2099 and "an hour ago" is the start of 2000.
+- Five behaviours whose actor is a signed-in user no sentence described also
+  gained that user as a row: `AC-scheduled-publish-5`, `AC-comments-1` to
+  `AC-comments-3` and `AC-reports-1`. Without it the scaffold requested
+  `AC-scheduled-publish-5` as a guest, since the post page takes no sign-in,
+  and did not say so.
+- The scheduled-posts plan gained `User` as an existing model, since a seed
+  names a model of the plan. Both plans were revised with
+  `plan:revise --edited` (to `planVersion` 7) and approved at the new hashes.
+- The checked-in comments plan keeps the order by `id`. The reference sorts by
+  `id`, so it fails the behaviour of item 3, as it should.
+
+What the scaffold left to write by hand in the 29 tests of the two plans:
+
+- The `:id` of the request, in 22. A plan does not say which row a path
+  parameter is, so the call stays a `given()` even where one seeded row is of
+  the model the route binds.
+- The signed-in user of the 3 behaviours with no setup, whose plans have no
+  seed.
+- 4 expectations: two database rows on a column the plan does not declare, and
+  two 404s, where the test now reads that the post exists.
+- One hook per file that resets the test database before each case. Every seed
+  writes fixed emails, and `users.email` is unique, so a second case or a
+  second run fails at its insert. This includes the test of item 2, which
+  holds for one run on an empty database. The RFC leaves the reset to the
+  implementer, and the file's header says so.
+
+Items 2 and 3 were checked by hand in prepared copies of the application
+(`sweep.py`'s preparation). `run.py` still reads the test each reference
+ships.
